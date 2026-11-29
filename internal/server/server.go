@@ -7,17 +7,34 @@ import (
 	"log/slog"
 	"time"
 	"fmt"
+	"bufio"
+	"strings"
+	"io"
 )
 
 var logger = slog.Default().With(
 	slog.String("module", "server"),
 )
 
-func handleConnections(serverLn net.Listener, connList []net.Conn) []net.Conn {
-	newConnList := make([]net.Conn, 0, len(connList))
+type connCtx struct {
+	conn net.Conn
+	reader *bufio.Reader
+	msgBuffer []byte
+}
 
-	for _, conn := range connList {
-		buf := make([]byte, 1024)
+func newConnCtx(conn net.Conn) *connCtx {
+	return &connCtx{
+		conn: conn,
+		reader: bufio.NewReaderSize(conn, 1024),
+		msgBuffer: make([]byte, 0, 1024),
+	}
+}
+
+func handleConnections(serverLn net.Listener, connList []*connCtx) []*connCtx{
+	newConnList := make([]*connCtx, 0, len(connList))
+
+	for _, ctx := range connList {
+		conn := ctx.conn
 
 		err := conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	        if err != nil {
@@ -27,31 +44,65 @@ func handleConnections(serverLn net.Listener, connList []net.Conn) []net.Conn {
 				"err", err)
 	        }
 
-		bytes_read, err := conn.Read(buf)
+		line, err := ctx.reader.ReadString('\n')
 
 		if err != nil {
 			switch {
 			case errors.Is(err, os.ErrDeadlineExceeded):
 				// Timed out due to SetDeadline / SetReadDeadline.
+				
+				// if there's data in the buffer append it to the message buffer
+			        ctx.msgBuffer = append(ctx.msgBuffer, line...)
+
 				// Append back to the list for future operations
-				newConnList = append(newConnList, conn)
+				newConnList = append(newConnList, ctx)
+                        case errors.Is(err, io.EOF):
+                                // Connection disconnected cleanly
+                                
+                                // if there's data in the buffer, log a warning since we expected a complete message
+                                ctx.msgBuffer = append(ctx.msgBuffer, line...)
+      
+                                if len(ctx.msgBuffer) > 0 {
+					logger.Warn(fmt.Sprintf("Connection closed with %d outstanding bytes", len(ctx.msgBuffer)),
+						"server", serverLn.Addr().String(),
+						"conn", conn.RemoteAddr().String())
+				} else {
+					logger.Info("Connection closed",
+						"server", serverLn.Addr().String(),
+						"conn", conn.RemoteAddr().String())
+				}
+
+				// release connection resources
+				conn.Close()
 			default:
+				// Unhandled error
 				logger.Warn("Closing connection due to error",
 					"server", serverLn.Addr().String(),
 					"conn", conn.RemoteAddr().String(),
 					"err", err)
+
+				// release connection resources
 				conn.Close()
 			}
 
 			continue
 		}
+		
+		// Append line to the buffer
+		ctx.msgBuffer = append(ctx.msgBuffer, line...)
 
-		logger.Info(fmt.Sprintf("Read %d bytes", bytes_read),
+		// Remove new line character from read line
+		msg := strings.TrimRight(string(ctx.msgBuffer), "\r\n")
+
+		logger.Info(fmt.Sprintf("Client message: %s", msg),
 			"server", serverLn.Addr().String(),
 			"conn", conn.RemoteAddr().String())
 
+		// Reset buffer
+		ctx.msgBuffer = ctx.msgBuffer[:0]
+
 		// Append back to the list for future operations
-		newConnList = append(newConnList, conn)
+		newConnList = append(newConnList, ctx)
 	}
 
 	return newConnList
@@ -72,7 +123,7 @@ func StartServer(username string) {
 	tcpLn, _ := ln.(*net.TCPListener)
 
 	// Reserve capacity for the list of connection
-	connList := make([]net.Conn, 0, 10)
+	connList := make([]*connCtx, 0, 10)
 
 	for {
 		// handle existing connections
@@ -102,7 +153,7 @@ func StartServer(username string) {
 			"server", ln.Addr().String(),
 			"conn", conn.RemoteAddr().String())
 		   
-		connList = append(connList, conn)
+		connList = append(connList, newConnCtx(conn))
         }
 
 	ln.Close()
