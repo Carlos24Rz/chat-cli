@@ -8,7 +8,6 @@ import (
 	"time"
 	"fmt"
 	"bufio"
-	"strings"
 	"io"
 )
 
@@ -33,7 +32,13 @@ func newConnCtx(conn net.Conn) *connCtx {
 func handleConnections(serverLn net.Listener, connList []*connCtx) []*connCtx{
 	newConnList := make([]*connCtx, 0, len(connList))
 
-	for _, ctx := range connList {
+	writeToConn := make([]bool, len(connList))
+
+	for i := range writeToConn {
+		writeToConn[i] = true
+	}
+
+	for connIdx, ctx := range connList {
 		conn := ctx.conn
 
 		err := conn.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -92,11 +97,40 @@ func handleConnections(serverLn net.Listener, connList []*connCtx) []*connCtx{
 		ctx.msgBuffer = append(ctx.msgBuffer, line...)
 
 		// Remove new line character from read line
-		msg := strings.TrimRight(string(ctx.msgBuffer), "\r\n")
+		// The last character is already the new line so we can skip it
+		msgStr := string(ctx.msgBuffer[:len(ctx.msgBuffer)-1])
 
-		logger.Info(fmt.Sprintf("Client message: %s", msg),
+		logger.Info(fmt.Sprintf("Client message: %s", msgStr),
 			"server", serverLn.Addr().String(),
 			"conn", conn.RemoteAddr().String())
+
+		// send message to the rest of connections
+		for sendConnIdx, sendCtx := range connList {
+			// Skip if we are the same connection
+			// or if the connection not longer writable
+			if sendConnIdx == connIdx || writeToConn[sendConnIdx] == false {
+				continue
+			}
+
+			// write the message to the connection
+			// the message buffer already includes the new line delimiter
+			// so we just forward the buffer as-is
+			_, err := sendCtx.conn.Write(ctx.msgBuffer)
+
+			// if an error occurs, we should mark the connection as not writable
+			// we should not just remove the connection from the read list
+			// as we might still want to read the remaining data received from it
+			if err != nil {
+				logger.Warn("Failed to write to connection",
+					"server", serverLn.Addr().String(),
+					"conn", sendCtx.conn.RemoteAddr().String(),
+					"err", err)
+
+					writeToConn[sendConnIdx] = false
+
+			}
+
+		}
 
 		// Reset buffer
 		ctx.msgBuffer = ctx.msgBuffer[:0]
