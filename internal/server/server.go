@@ -41,7 +41,7 @@ func handleConnections(serverLn net.Listener, connList []*connCtx) []*connCtx{
 	for connIdx, ctx := range connList {
 		conn := ctx.conn
 
-		err := conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		err := conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 	        if err != nil {
 			logger.Warn("Failed to setup read timeout",
 				"server", serverLn.Addr().String(),
@@ -164,7 +164,7 @@ func StartServer(username string) {
 		connList = handleConnections(ln, connList)
 
 	        // Configure listener to dont block the thread while waiting for a new connection
-                if err := tcpLn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+                if err := tcpLn.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
 			logger.Warn("Failed to configure listener deadline timeout",
 				"server", ln.Addr().String(),
 				"err", err)
